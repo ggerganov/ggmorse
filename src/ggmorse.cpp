@@ -15,6 +15,8 @@
 
 namespace {
 
+constexpr float kSmoothingWindow_dots = 0.25f;
+
 float lendot_ms(float speed_wpm) {
     return 60000.0f/(50.0f*speed_wpm);
 }
@@ -132,6 +134,8 @@ struct GGMorse::Impl {
     int framesProcessed = 0;
     int txDataLength = 0;
     int nFramesWithCurSpeed = 0;
+    int64_t nextSampleToEmit = 0;
+    float confirmedSpeed_wpm = 0.0f;
 
     bool hasNewTxData = false;
     bool hasNewWaveform = false;
@@ -194,6 +198,7 @@ const GGMorse::ParametersDecode & GGMorse::getDefaultParametersDecode() {
         1200.0f,
         true,
         true,
+        5.0f,
     };
 
     return result;
@@ -700,6 +705,7 @@ void GGMorse::decode_float() {
         m_impl->rxData.push_back('\n');
         m_impl->lastInterval = {};
         m_impl->curLetter = "";
+        m_impl->confirmedSpeed_wpm = 0.0f;
     }
 
     m_impl->statistics.timePitchDetection_ms = dt_ms(tStart_us);
@@ -746,6 +752,7 @@ void GGMorse::decode_float() {
     float bestCost = 1e6;
     int bestLevelIdx = 0;
     int bestSpeedIdx = 0;
+    bool bestHasDotsAndDahs = false;
 
     int s0 = 0;
     int s1 = 50;
@@ -758,6 +765,8 @@ void GGMorse::decode_float() {
     }
 
     m_impl->thresholdF.push_back(m_impl->statistics.signalThreshold);
+
+    std::vector<float> smoothedF(nSamples);
 
     for (int mode = 0; mode < nModes; ++mode) {
         if (mode == 1) {
@@ -774,14 +783,28 @@ void GGMorse::decode_float() {
         for (int s = s0; s <= s1 && s < 55; s += ds) {
             float lendot_samples = kBaseSampleRate*(1e-3*lendot_ms(5 + s))/nDownsample;
 
+            // smooth the envelope
+            {
+                const int halfWidth = 0.5f*kSmoothingWindow_dots*lendot_samples;
+
+                double sum = 0.0;
+                int i0 = 0;
+                int i1 = 0;
+                for (int i = 0; i < nSamples; ++i) {
+                    while (i1 < std::min(nSamples, i + halfWidth + 1)) sum += filteredF[i1++];
+                    while (i0 < i - halfWidth) sum -= filteredF[i0++];
+                    smoothedF[i] = sum/(i1 - i0);
+                }
+            }
+
             for (int l = l0; l <= l1; l += dl) {
                 float level = (0.01*mean)*l;
-                int lastSignal = filteredF[0] > level ? 1 : 0;
+                int lastSignal = smoothedF[0] > level ? 1 : 0;
 
                 Interval curInterval;
                 curInterval.signal = lastSignal;
                 curInterval.start = 0;
-                curInterval.avg = filteredF[0];
+                curInterval.avg = smoothedF[0];
 
                 auto & intervals = m_impl->intervalsAll[s][l];
                 intervals.clear();
@@ -790,7 +813,7 @@ void GGMorse::decode_float() {
                 [[maybe_unused]] float avgOnLength = 0.0f;
 
                 for (int i = 1; i < nSamples; ++i) {
-                    int curSignal = filteredF[i] > level ? 1 : 0;
+                    int curSignal = smoothedF[i] > level ? 1 : 0;
                     if (curSignal != lastSignal) {
                         curInterval.end = i;
                         curInterval.avg /= (i - curInterval.start);
@@ -804,10 +827,10 @@ void GGMorse::decode_float() {
 
                         curInterval.signal = curSignal;
                         curInterval.start = i;
-                        curInterval.avg = filteredF[i];
+                        curInterval.avg = smoothedF[i];
                         lastSignal = curSignal;
                     } else {
-                        curInterval.avg += filteredF[i];
+                        curInterval.avg += smoothedF[i];
                     }
                 }
 
@@ -916,8 +939,13 @@ void GGMorse::decode_float() {
                 }
 
                 if (nSpaces == 0) { nSpaces = 1; costSpaces = 100.0f; }
-                if (nDots < 1) { nDots = 1; costDots = 100.0f; }
-                if (nDahs < 1) { nDahs = 1; costDahs = 100.0f; }
+                const bool hasDotsAndDahs = nDots > 0 && nDahs > 0;
+
+                // allow only dots or only dahs at a known speed
+                const bool isKnownSpeed = nModes == 1 || std::fabs(5 + s - m_impl->confirmedSpeed_wpm) <= 2.0f;
+                const float costMissingType = (isKnownSpeed && nDots + nDahs > 0) ? 0.0f : 100.0f;
+                if (nDots < 1) { nDots = 1; costDots = costMissingType; }
+                if (nDahs < 1) { nDahs = 1; costDahs = costMissingType; }
 
                 curCost = costDots/nDots + costDahs/nDahs + costSpaces/nSpaces;
 
@@ -927,6 +955,7 @@ void GGMorse::decode_float() {
                     bestCost = curCost;
                     bestLevelIdx = l;
                     bestSpeedIdx = s;
+                    bestHasDotsAndDahs = hasDotsAndDahs;
                 }
             }
         }
@@ -936,8 +965,26 @@ void GGMorse::decode_float() {
     m_impl->statistics.costFunction = bestCost;
 
     {
-        const bool isDecoding = bestCost < 1.0f;
         const auto & intervals = m_impl->intervalsAll[bestSpeedIdx][bestLevelIdx];
+
+        // squelch noise
+        float sumMarks = 0.0f;
+        float sumSpaces = 0.0f;
+        int nMarks = 0;
+        int nSpaces = 0;
+        for (int i = 1; i < (int) intervals.size() - 1; ++i) {
+            if (intervals[i].signal == 1) {
+                sumMarks += intervals[i].avg;
+                ++nMarks;
+            } else {
+                sumSpaces += intervals[i].avg;
+                ++nSpaces;
+            }
+        }
+
+        const float squelchRatio = m_impl->parametersDecode.squelchRatio;
+        const bool isSquelched = squelchRatio > 0.0f && sumMarks*nSpaces <= squelchRatio*sumSpaces*nMarks;
+        const bool isDecoding = bestCost < 1.0f && !isSquelched;
 
         const float estimatedSpeed_wpm = 5 + bestSpeedIdx;
         if (std::fabs(m_impl->statistics.estimatedSpeed_wpm - estimatedSpeed_wpm) > 2.0f) {
@@ -945,6 +992,10 @@ void GGMorse::decode_float() {
         }
         m_impl->statistics.estimatedSpeed_wpm = estimatedSpeed_wpm;
         ++m_impl->nFramesWithCurSpeed;
+
+        if (isDecoding && bestHasDotsAndDahs) {
+            m_impl->confirmedSpeed_wpm = estimatedSpeed_wpm;
+        }
 
         m_impl->statistics.signalThreshold = 0.01*bestLevelIdx;
 
@@ -961,11 +1012,15 @@ void GGMorse::decode_float() {
             }
         }
 
+        // do not output the same samples twice
+        const int64_t windowStart = (int64_t(m_impl->framesProcessed) + 1)*m_impl->samplesPerFrame - nSamples*nDownsample;
+        const int64_t outputBegin = m_impl->nextSampleToEmit - windowStart;
+
         int j = 0;
         for (int w = w0; w <= w1; ++w) {
-            for (int i = 0; i < m_impl->samplesPerFrame/nDownsample; ++i) {
-                int s = w*m_impl->samplesPerFrame/nDownsample + i;
-
+            const int sBegin = (std::max<int64_t>(outputBegin, w*m_impl->samplesPerFrame) + nDownsample - 1)/nDownsample;
+            const int sEnd = std::min(nSamples, ((w + 1)*m_impl->samplesPerFrame + nDownsample - 1)/nDownsample);
+            for (int s = sBegin; s < sEnd; ++s) {
                 while (s >= intervals[j].end) ++j;
 
                 if (m_impl->lastInterval.signal != intervals[j].signal) {
@@ -1000,6 +1055,14 @@ void GGMorse::decode_float() {
                     m_impl->lastInterval = intervals[j];
                 }
             }
+        }
+
+        m_impl->nextSampleToEmit = std::max<int64_t>(m_impl->nextSampleToEmit, windowStart + (w1 + 1)*m_impl->samplesPerFrame);
+
+        if (isSquelched) {
+            m_impl->curLetter = "";
+            m_impl->lastInterval = {};
+            m_impl->confirmedSpeed_wpm = 0.0f;
         }
     }
 

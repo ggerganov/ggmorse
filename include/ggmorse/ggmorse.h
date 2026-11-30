@@ -49,6 +49,8 @@ extern "C" {
 
         bool applyFilterHighPass;
         bool applyFilterLowPass;
+
+        float squelchRatio; // min mark/space level ratio, 0 - disabled
     } ggmorse_ParametersDecode;
 
     typedef struct {

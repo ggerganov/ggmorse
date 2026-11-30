@@ -15,7 +15,6 @@
 
 namespace {
 
-constexpr float kMinMarkToSpaceRatio = 5.0f;
 constexpr float kSmoothingWindow_dots = 0.25f;
 
 float lendot_ms(float speed_wpm) {
@@ -199,6 +198,7 @@ const GGMorse::ParametersDecode & GGMorse::getDefaultParametersDecode() {
         1200.0f,
         true,
         true,
+        5.0f,
     };
 
     return result;
@@ -982,7 +982,8 @@ void GGMorse::decode_float() {
             }
         }
 
-        const bool isSquelched = sumMarks*nSpaces <= kMinMarkToSpaceRatio*sumSpaces*nMarks;
+        const float squelchRatio = m_impl->parametersDecode.squelchRatio;
+        const bool isSquelched = squelchRatio > 0.0f && sumMarks*nSpaces <= squelchRatio*sumSpaces*nMarks;
         const bool isDecoding = bestCost < 1.0f && !isSquelched;
 
         const float estimatedSpeed_wpm = 5 + bestSpeedIdx;

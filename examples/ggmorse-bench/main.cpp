@@ -93,12 +93,13 @@ std::vector<float> addNoise(std::vector<float> samples, float snr_db, int seed) 
     return samples;
 }
 
-std::string decode(const std::vector<float> & samples, float frequency_hz, float speed_wpm) {
+std::string decode(const std::vector<float> & samples, float frequency_hz, float speed_wpm, float squelchRatio) {
     GGMorse ggMorse({ kSampleRate_hz, kSampleRate_hz, GGMorse::kDefaultSamplesPerFrame, GGMORSE_SAMPLE_FORMAT_F32, GGMORSE_SAMPLE_FORMAT_F32 });
 
     auto parametersDecode = ggMorse.getDefaultParametersDecode();
     parametersDecode.frequency_hz = frequency_hz;
     parametersDecode.speed_wpm = speed_wpm;
+    if (squelchRatio >= 0.0f) parametersDecode.squelchRatio = squelchRatio;
     ggMorse.setParametersDecode(parametersDecode);
 
     size_t offset = 0;
@@ -123,13 +124,14 @@ std::string decode(const std::vector<float> & samples, float frequency_hz, float
 }
 
 int main(int argc, char** argv) {
-    fprintf(stderr, "Usage: %s [-tTEXT] [-wLIST] [-sLIST] [-nN] [-fN] [-p] [-xN]\n", argv[0]);
+    fprintf(stderr, "Usage: %s [-tTEXT] [-wLIST] [-sLIST] [-nN] [-fN] [-p] [-qN] [-xN]\n", argv[0]);
     fprintf(stderr, "    -tTEXT - text to transmit (default: a short QSO)\n");
     fprintf(stderr, "    -wLIST - comma-separated speeds in words-per-minute, each in [5, 55] (default: 12,20,28,36)\n");
     fprintf(stderr, "    -sLIST - comma-separated SNRs in dB, tone power over noise power in 500 Hz (default: 20,6,3)\n");
     fprintf(stderr, "    -nN    - number of noise seeds per speed and SNR (default: 3)\n");
     fprintf(stderr, "    -fN    - frequency of the tone in Hz, N in [200, 1200] (default: 600)\n");
     fprintf(stderr, "    -p     - give the frequency and the speed to the decoder (default: auto)\n");
+    fprintf(stderr, "    -qN    - squelch ratio of the decoder, 0 to disable (default: %g)\n", GGMorse::getDefaultParametersDecode().squelchRatio);
     fprintf(stderr, "    -xN    - decode N seconds of noise only and count the decoded characters\n");
     fprintf(stderr, "\n");
 
@@ -145,6 +147,7 @@ int main(int argc, char** argv) {
     const int nSeeds = argm["n"].empty() ? 3 : std::stoi(argm["n"]);
     const float frequency_hz = argm["f"].empty() ? 600.0f : std::stof(argm["f"]);
     const bool isKnown = argm.find("p") != argm.end();
+    const float squelchRatio = argm["q"].empty() ? -1.0f : std::stof(argm["q"]);
     const float noiseOnly_s = argm["x"].empty() ? 0.0f : std::stof(argm["x"]);
 
     if (frequency_hz < 200.0f || frequency_hz > 1200.0f) {
@@ -171,7 +174,7 @@ int main(int argc, char** argv) {
         for (int seed = 1; seed <= nSeeds; ++seed) {
             printf("[+] Noise only, seed %d: ", seed);
             fflush(stdout);
-            for (auto c : decode(addNoise(silence, 0.0f, seed), isKnown ? frequency_hz : -1.0f, -1.0f)) {
+            for (auto c : decode(addNoise(silence, 0.0f, seed), isKnown ? frequency_hz : -1.0f, -1.0f, squelchRatio)) {
                 nDecoded += c != ' ';
             }
             printf("\n");
@@ -197,7 +200,7 @@ int main(int argc, char** argv) {
             for (int seed = 1; seed <= nSeeds; ++seed) {
                 printf("[+] %g WPM, SNR %+g dB, seed %d: ", speeds_wpm[iw], snrs_db[is], seed);
                 fflush(stdout);
-                const auto decoded = decode(addNoise(clean, snrs_db[is], seed), isKnown ? frequency_hz : -1.0f, isKnown ? speeds_wpm[iw] : -1.0f);
+                const auto decoded = decode(addNoise(clean, snrs_db[is], seed), isKnown ? frequency_hz : -1.0f, isKnown ? speeds_wpm[iw] : -1.0f, squelchRatio);
                 printf("\n");
 
                 cer[iw][is] += float(editDistance(decoded, reference))/reference.size()/nSeeds;

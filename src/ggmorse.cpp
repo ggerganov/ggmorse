@@ -16,6 +16,7 @@
 namespace {
 
 constexpr float kMinMarkToSpaceRatio = 5.0f;
+constexpr float kSmoothingWindow_dots = 0.25f;
 
 float lendot_ms(float speed_wpm) {
     return 60000.0f/(50.0f*speed_wpm);
@@ -765,6 +766,8 @@ void GGMorse::decode_float() {
 
     m_impl->thresholdF.push_back(m_impl->statistics.signalThreshold);
 
+    std::vector<float> smoothedF(nSamples);
+
     for (int mode = 0; mode < nModes; ++mode) {
         if (mode == 1) {
             s0 = std::min(std::max(0.0f, std::round(m_impl->statistics.estimatedSpeed_wpm - 5.0f - 2.0f)), 50.0f);
@@ -780,14 +783,28 @@ void GGMorse::decode_float() {
         for (int s = s0; s <= s1 && s < 55; s += ds) {
             float lendot_samples = kBaseSampleRate*(1e-3*lendot_ms(5 + s))/nDownsample;
 
+            // smooth the envelope
+            {
+                const int halfWidth = 0.5f*kSmoothingWindow_dots*lendot_samples;
+
+                double sum = 0.0;
+                int i0 = 0;
+                int i1 = 0;
+                for (int i = 0; i < nSamples; ++i) {
+                    while (i1 < std::min(nSamples, i + halfWidth + 1)) sum += filteredF[i1++];
+                    while (i0 < i - halfWidth) sum -= filteredF[i0++];
+                    smoothedF[i] = sum/(i1 - i0);
+                }
+            }
+
             for (int l = l0; l <= l1; l += dl) {
                 float level = (0.01*mean)*l;
-                int lastSignal = filteredF[0] > level ? 1 : 0;
+                int lastSignal = smoothedF[0] > level ? 1 : 0;
 
                 Interval curInterval;
                 curInterval.signal = lastSignal;
                 curInterval.start = 0;
-                curInterval.avg = filteredF[0];
+                curInterval.avg = smoothedF[0];
 
                 auto & intervals = m_impl->intervalsAll[s][l];
                 intervals.clear();
@@ -796,7 +813,7 @@ void GGMorse::decode_float() {
                 [[maybe_unused]] float avgOnLength = 0.0f;
 
                 for (int i = 1; i < nSamples; ++i) {
-                    int curSignal = filteredF[i] > level ? 1 : 0;
+                    int curSignal = smoothedF[i] > level ? 1 : 0;
                     if (curSignal != lastSignal) {
                         curInterval.end = i;
                         curInterval.avg /= (i - curInterval.start);
@@ -810,10 +827,10 @@ void GGMorse::decode_float() {
 
                         curInterval.signal = curSignal;
                         curInterval.start = i;
-                        curInterval.avg = filteredF[i];
+                        curInterval.avg = smoothedF[i];
                         lastSignal = curSignal;
                     } else {
-                        curInterval.avg += filteredF[i];
+                        curInterval.avg += smoothedF[i];
                     }
                 }
 

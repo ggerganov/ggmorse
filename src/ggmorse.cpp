@@ -132,6 +132,7 @@ struct GGMorse::Impl {
     int framesProcessed = 0;
     int txDataLength = 0;
     int nFramesWithCurSpeed = 0;
+    int64_t nextSampleToEmit = 0;
 
     bool hasNewTxData = false;
     bool hasNewWaveform = false;
@@ -961,11 +962,15 @@ void GGMorse::decode_float() {
             }
         }
 
+        // do not output the same samples twice
+        const int64_t windowStart = (int64_t(m_impl->framesProcessed) + 1)*m_impl->samplesPerFrame - nSamples*nDownsample;
+        const int64_t outputBegin = m_impl->nextSampleToEmit - windowStart;
+
         int j = 0;
         for (int w = w0; w <= w1; ++w) {
-            for (int i = 0; i < m_impl->samplesPerFrame/nDownsample; ++i) {
-                int s = w*m_impl->samplesPerFrame/nDownsample + i;
-
+            const int sBegin = (std::max<int64_t>(outputBegin, w*m_impl->samplesPerFrame) + nDownsample - 1)/nDownsample;
+            const int sEnd = std::min(nSamples, ((w + 1)*m_impl->samplesPerFrame + nDownsample - 1)/nDownsample);
+            for (int s = sBegin; s < sEnd; ++s) {
                 while (s >= intervals[j].end) ++j;
 
                 if (m_impl->lastInterval.signal != intervals[j].signal) {
@@ -1001,6 +1006,8 @@ void GGMorse::decode_float() {
                 }
             }
         }
+
+        m_impl->nextSampleToEmit = std::max<int64_t>(m_impl->nextSampleToEmit, windowStart + (w1 + 1)*m_impl->samplesPerFrame);
     }
 
     m_impl->signalF = filteredF;

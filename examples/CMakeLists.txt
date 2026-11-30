@@ -85,6 +85,7 @@ if (EMSCRIPTEN)
 else()
     add_subdirectory(ggmorse-to-file)
     add_subdirectory(ggmorse-from-file)
+    add_subdirectory(ggmorse-bench)
 endif()
 
 if (GGMORSE_SUPPORT_SDL2)

@@ -133,6 +133,7 @@ struct GGMorse::Impl {
     int txDataLength = 0;
     int nFramesWithCurSpeed = 0;
     int64_t nextSampleToEmit = 0;
+    float confirmedSpeed_wpm = 0.0f;
 
     bool hasNewTxData = false;
     bool hasNewWaveform = false;
@@ -701,6 +702,7 @@ void GGMorse::decode_float() {
         m_impl->rxData.push_back('\n');
         m_impl->lastInterval = {};
         m_impl->curLetter = "";
+        m_impl->confirmedSpeed_wpm = 0.0f;
     }
 
     m_impl->statistics.timePitchDetection_ms = dt_ms(tStart_us);
@@ -747,6 +749,7 @@ void GGMorse::decode_float() {
     float bestCost = 1e6;
     int bestLevelIdx = 0;
     int bestSpeedIdx = 0;
+    bool bestHasDotsAndDahs = false;
 
     int s0 = 0;
     int s1 = 50;
@@ -917,8 +920,13 @@ void GGMorse::decode_float() {
                 }
 
                 if (nSpaces == 0) { nSpaces = 1; costSpaces = 100.0f; }
-                if (nDots < 1) { nDots = 1; costDots = 100.0f; }
-                if (nDahs < 1) { nDahs = 1; costDahs = 100.0f; }
+                const bool hasDotsAndDahs = nDots > 0 && nDahs > 0;
+
+                // allow only dots or only dahs at a known speed
+                const bool isKnownSpeed = nModes == 1 || std::fabs(5 + s - m_impl->confirmedSpeed_wpm) <= 2.0f;
+                const float costMissingType = (isKnownSpeed && nDots + nDahs > 0) ? 0.0f : 100.0f;
+                if (nDots < 1) { nDots = 1; costDots = costMissingType; }
+                if (nDahs < 1) { nDahs = 1; costDahs = costMissingType; }
 
                 curCost = costDots/nDots + costDahs/nDahs + costSpaces/nSpaces;
 
@@ -928,6 +936,7 @@ void GGMorse::decode_float() {
                     bestCost = curCost;
                     bestLevelIdx = l;
                     bestSpeedIdx = s;
+                    bestHasDotsAndDahs = hasDotsAndDahs;
                 }
             }
         }
@@ -946,6 +955,10 @@ void GGMorse::decode_float() {
         }
         m_impl->statistics.estimatedSpeed_wpm = estimatedSpeed_wpm;
         ++m_impl->nFramesWithCurSpeed;
+
+        if (isDecoding && bestHasDotsAndDahs) {
+            m_impl->confirmedSpeed_wpm = estimatedSpeed_wpm;
+        }
 
         m_impl->statistics.signalThreshold = 0.01*bestLevelIdx;
 
